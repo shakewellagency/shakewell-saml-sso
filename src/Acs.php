@@ -19,9 +19,14 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Acs {
 
-	private const REQ          = 'shakewell_saml_sso_req_';
 	private const SEEN         = 'shakewell_saml_sso_seen_';
 	private const MAX_RESPONSE = 524288;
+
+	/** Cookie name prefix. One cookie per sign-in, so a second tab does not spoil the first. */
+	public const BIND_COOKIE = 'shakewell_saml_sso_bind_';
+
+	/** Capabilities that make a role an administrator in practice. A new user is never given a role that holds one. */
+	private const ADMIN_CAPS = array( 'manage_options', 'promote_users', 'edit_users', 'create_users', 'delete_users', 'install_plugins', 'edit_plugins', 'activate_plugins', 'update_plugins', 'delete_plugins', 'upload_plugins', 'edit_themes', 'install_themes', 'switch_themes', 'edit_theme_options', 'update_core', 'unfiltered_upload' );
 
 	public const META_ID    = 'shakewell_saml_sso_id';
 	public const META_NAME  = 'shakewell_saml_sso_name_id';
@@ -41,23 +46,82 @@ final class Acs {
 	}
 
 	/**
-	 * Transient key for a request id. Hashed: the id comes back from the browser.
+	 * Sets a short-lived cookie for the sign-in flow. HTTP-only; SameSite=None where the site is on https, because the
+	 * identity provider's answer is a cross-site POST that a Lax cookie would not travel with.
 	 *
-	 * @param string $id Request id.
+	 * @param string $name  Cookie name.
+	 * @param string $value Value, or '' to clear it.
+	 * @param int    $ttl   Seconds to live.
+	 * @param bool   $secure Whether the site (its configured base URL) is on https.
+	 * @param string $same  SameSite for https sites ('None' for a cross-site POST, 'Lax' for a plain redirect back).
 	 */
-	private static function req_key( string $id ): string {
-		return self::REQ . hash( 'sha256', $id );
+	public static function cookie( string $name, string $value, int $ttl, bool $secure, string $same = 'None' ): void {
+		if ( '' === $value ) {
+			unset( $_COOKIE[ $name ] );
+		} else {
+			$_COOKIE[ $name ] = $value;
+		}
+		if ( headers_sent() ) {
+			return;
+		}
+		setcookie(
+			$name,
+			$value,
+			array(
+				'expires'  => '' === $value ? 1 : time() + $ttl,
+				'path'     => '/',
+				'secure'   => $secure,
+				'httponly' => true,
+				'samesite' => $secure ? $same : 'Lax', // SameSite=None needs Secure.
+			)
+		);
+	}
+
+	/** Whether the site is on https, by its configured base URL (the one the identity provider is registered against). */
+	public function secure(): bool {
+		return str_starts_with( $this->config->base_url(), 'https://' );
 	}
 
 	/**
-	 * URL that sends the browser to the identity provider. Remembers the request id so only our own requests are answered.
+	 * Name of the cookie that ties one sign-in to its browser. The request id comes back from the browser, so it is hashed.
+	 * On https the name carries the __Host- prefix, so a sibling subdomain cannot plant it.
+	 *
+	 * @param string $request_id Request id.
+	 * @param bool   $secure     Whether the site (its configured base URL) is on https. Path is always /, and no Domain is set, as __Host- requires.
+	 */
+	public static function bind_name( string $request_id, bool $secure ): string {
+		return ( $secure ? '__Host-' : '' ) . self::BIND_COOKIE . substr( hash( 'sha256', $request_id ), 0, 16 );
+	}
+
+	/**
+	 * Cookie value for a request id: a keyed hash, so only this site can have issued it. Nothing is stored on the
+	 * server, so a request for the login page costs no database write.
+	 *
+	 * @param string $request_id Request id.
+	 */
+	public static function bind_value( string $request_id ): string {
+		return hash_hmac( 'sha256', $request_id, wp_salt( 'auth' ) );
+	}
+
+	/**
+	 * URL that sends the browser to the identity provider. The request id is tied to this browser by a cookie, so only
+	 * our own requests are answered, and only in the browser that made them. The site must be on https: the answer is
+	 * a cross-site POST, and a browser sends the cookie with it only when it is SameSite=None; Secure.
 	 *
 	 * @param string $relay_state Where to go after sign-in.
 	 */
 	public function login_url( string $relay_state ): string {
 		$auth = new Auth( $this->config->settings() );
 		$url  = $auth->login( $relay_state, array(), false, false, true );
-		set_transient( self::req_key( $auth->getLastRequestID() ), 1, 600 );
+		$id   = $auth->getLastRequestID();
+		// Abandoned sign-ins leave a cookie each; past a handful, start again so the request headers cannot grow without end.
+		$old = array_filter( array_keys( $_COOKIE ), fn( $k ) => str_contains( (string) $k, self::BIND_COOKIE ) );
+		if ( count( $old ) >= 5 ) {
+			foreach ( $old as $k ) {
+				self::cookie( (string) $k, '', 0, $this->secure() );
+			}
+		}
+		self::cookie( self::bind_name( $id, $this->secure() ), self::bind_value( $id ), 600, $this->secure() );
 		return $url;
 	}
 
@@ -75,10 +139,15 @@ final class Acs {
 			throw new Refused( 'malformed response' );
 		}
 		$request_id = $this->in_response_to( $saml_response );
-		if ( '' === $request_id || ! get_transient( self::req_key( $request_id ) ) ) {
-			throw new Refused( 'response to a request we did not make' );
+		$name       = '' === $request_id ? '' : self::bind_name( $request_id, $this->secure() );
+		$cookie     = '' !== $name && isset( $_COOKIE[ $name ] ) ? sanitize_text_field( wp_unslash( $_COOKIE[ $name ] ) ) : '';
+		if ( '' !== $name ) {
+			self::cookie( $name, '', 0, $this->secure() );
 		}
-		delete_transient( self::req_key( $request_id ) ); // One answer per request.
+		// A response to a request we did not make, or one this browser did not start (login CSRF), has no valid cookie. A response is used once: its assertion id is remembered below.
+		if ( '' === $cookie || ! hash_equals( self::bind_value( $request_id ), $cookie ) ) {
+			throw new Refused( 'response to a sign-in this browser did not start (no valid cookie; the site must be on https)' );
+		}
 
 		$_POST['SAMLResponse'] = $saml_response; // The library reads it from here; it is validated and signature-checked below.
 		$auth                  = new Auth( $this->config->settings() );
@@ -91,9 +160,14 @@ final class Acs {
 
 		$name_id = (string) $auth->getNameId();
 		$user    = $this->resolve_user( $name_id, $auth->getAttributes() );
+		$hosts   = $this->config->allowed_hosts();
+		$base    = $this->config->base_url();
+		$to      = Redirect::safe( $relay_state, $hosts, $base, $fallback_redirect );
+		// The site's own rules, as for a password sign-in (for example, authors to a site manager). Checked again: a filter is not trusted with the host.
+		$to = Redirect::safe( (string) apply_filters( 'login_redirect', $to, $relay_state, $user ), $hosts, $base, $to ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core's own sign-in hook.
 		return array(
 			'user'         => $user,
-			'redirect'     => Redirect::safe( $relay_state, $this->config->allowed_hosts(), $this->config->base_url(), $fallback_redirect ),
+			'redirect'     => $to,
 			'nameId'       => $name_id,
 			'sessionIndex' => $auth->getSessionIndex(),
 		);
@@ -152,7 +226,7 @@ final class Acs {
 		if ( get_transient( $key ) ) {
 			throw new Refused( 'assertion replayed' );
 		}
-		// ponytail: check-then-set, not atomic; two simultaneous posts of one assertion still log in the same user. Use add_option if that ever matters.
+		// Check-then-set, not atomic; two simultaneous posts of one assertion still log in the same user. Use add_option if that ever matters.
 		set_transient( $key, 1, max( 60, (int) $auth->getLastAssertionNotOnOrAfter() - time() + Config::CLOCK_SKEW ) );
 	}
 
@@ -236,11 +310,13 @@ final class Acs {
 				break;
 			}
 		}
-		if ( 'administrator' === $role ) {
-			throw new Refused( 'refusing to create an administrator from a sign-in' );
-		}
-		if ( ! wp_roles()->is_role( $role ) ) {
+		$caps = wp_roles()->is_role( $role ) ? get_role( $role )->capabilities : null;
+		if ( null === $caps ) {
 			throw new Refused( 'the role for a new user does not exist' );
+		}
+		// Capabilities, not the role's name: a renamed or custom administrator role is still one.
+		if ( 'administrator' === $role || array_filter( array_intersect_key( $caps, array_flip( self::ADMIN_CAPS ) ) ) ) {
+			throw new Refused( 'refusing to create an administrator from a sign-in' );
 		}
 		$id = wp_insert_user(
 			array(

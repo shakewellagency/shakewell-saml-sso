@@ -51,6 +51,7 @@ final class Config {
 		'DEFAULT_ROLE',
 		'AUTO_CREATE',
 		'ALLOWED_DOMAINS',
+		'AUTO_REDIRECT',
 	);
 
 	/**
@@ -88,6 +89,23 @@ final class Config {
 	}
 
 	/**
+	 * Old, unprefixed names (SAML_<KEY>) that are set while the prefixed name is not. They are ignored, so the caller should say so.
+	 *
+	 * @return string[] Names only, never values.
+	 */
+	public static function legacy_names(): array {
+		$found = array();
+		foreach ( self::KEYS as $key ) {
+			$old = 'SAML_' . $key;
+			$new = self::PREFIX . $key;
+			if ( ( defined( $old ) || false !== getenv( $old ) ) && ! defined( $new ) && false === getenv( $new ) ) {
+				$found[] = $old;
+			}
+		}
+		return $found;
+	}
+
+	/**
 	 * A text setting, or the default when unset.
 	 *
 	 * @param string $key     Setting key.
@@ -111,6 +129,11 @@ final class Config {
 	/** Off unless switched on. */
 	public function enabled(): bool {
 		return $this->flag( 'ENABLED', false );
+	}
+
+	/** Whether the login page sends visitors straight to the identity provider. Default: no. */
+	public function auto_redirect(): bool {
+		return $this->flag( 'AUTO_REDIRECT', false );
 	}
 
 	/**
@@ -268,9 +291,15 @@ final class Config {
 	/**
 	 * The settings array for onelogin/php-saml. Strict mode, a signature required, no SP certificate needed.
 	 *
+	 * @param bool $sign_out For the sign-out endpoint, whose own address carries a query string (?action=...): the
+	 *                       provider's Destination is that whole address, which the library's strict comparison
+	 *                       (it compares against the address without the query) would always refuse. With the strict
+	 *                       check off the library only requires the Destination to start with the current address, so any
+	 *                       wp-login.php address on this host is accepted as a Destination; the required signature is what
+	 *                       makes that acceptable.
 	 * @return array<string,mixed>
 	 */
-	public function settings(): array {
+	public function settings( bool $sign_out = false ): array {
 		$redirect = 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect';
 		$idp      = array(
 			'entityId'            => $this->text( 'IDP_ENTITY_ID' ),
@@ -313,7 +342,7 @@ final class Config {
 				'wantAssertionsEncrypted'    => $this->flag( 'WANT_ENCRYPTED', false ),
 				'wantNameId'                 => true,
 				'wantXMLValidation'          => true,
-				'destinationStrictlyMatches' => true,
+				'destinationStrictlyMatches' => ! $sign_out,
 				'rejectUnsolicitedResponsesWithInResponseTo' => true,
 				'allowRepeatAttributeName'   => false,
 				'rejectDeprecatedAlgorithm'  => true,

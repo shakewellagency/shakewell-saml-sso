@@ -20,7 +20,7 @@ final class ConfigTest extends WP_UnitTestCase {
 	private const LOGIN = 'https://sso.example.test/wp/wp-login.php';
 
 	public function tear_down(): void {
-		foreach ( array( 'SHAKEWELL_SAML_SSO_IDP_SSO_URL', 'SAML_IDP_SSO_URL', 'SHAKEWELL_SAML_SSO_AUTO_CREATE', 'SHAKEWELL_SAML_SSO_GROUP_CLAIM' ) as $name ) {
+		foreach ( array( 'SHAKEWELL_SAML_SSO_IDP_SSO_URL', 'SAML_IDP_SSO_URL', 'SAML_AUTO_CREATE', 'SHAKEWELL_SAML_SSO_AUTO_CREATE', 'SHAKEWELL_SAML_SSO_AUTO_REDIRECT', 'SHAKEWELL_SAML_SSO_GROUP_CLAIM' ) as $name ) {
 			putenv( $name );
 		}
 		parent::tear_down();
@@ -85,6 +85,21 @@ final class ConfigTest extends WP_UnitTestCase {
 		$this->assertStringNotContainsString( 'unprefixed.example', Config::from_environment( self::HOME, self::LOGIN )->settings()['idp']['singleSignOnService']['url'] );
 		putenv( 'SHAKEWELL_SAML_SSO_IDP_SSO_URL=https://prefixed.example/' );
 		$this->assertStringContainsString( 'prefixed.example', Config::from_environment( self::HOME, self::LOGIN )->settings()['idp']['singleSignOnService']['url'] );
+	}
+
+	public function test_old_names_are_reported_only_while_the_new_name_is_not_set(): void {
+		$this->assertSame( array(), Config::legacy_names() );
+		putenv( 'SAML_IDP_SSO_URL=https://unprefixed.example/' );
+		putenv( 'SAML_AUTO_CREATE=true' );
+		putenv( 'SHAKEWELL_SAML_SSO_AUTO_CREATE=true' );
+		$this->assertSame( array( 'SAML_IDP_SSO_URL' ), Config::legacy_names(), 'names only, and not one that has its new name' );
+	}
+
+	public function test_auto_redirect_is_off_unless_switched_on(): void {
+		$this->assertFalse( $this->config( array() )->auto_redirect() );
+		$this->assertTrue( $this->config( array( 'AUTO_REDIRECT' => 'true' ) )->auto_redirect() );
+		putenv( 'SHAKEWELL_SAML_SSO_AUTO_REDIRECT=true' );
+		$this->assertTrue( Config::from_environment( self::HOME, self::LOGIN )->auto_redirect() );
 	}
 
 	/**

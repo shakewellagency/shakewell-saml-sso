@@ -7,6 +7,7 @@
 
 namespace Shakewell\SamlSso\Tests;
 
+use Shakewell\SamlSso\Acs;
 use Shakewell\SamlSso\Config;
 use Shakewell\SamlSso\Refused;
 use WP_UnitTestCase;
@@ -306,6 +307,60 @@ final class AcsTest extends WP_UnitTestCase {
 	public function test_relay_state_is_checked_again_on_the_way_back(): void {
 		$this->jane();
 		$this->assertSame( self::FALLBACK, $this->go( $this->signed(), 'https://evil.example/' )['redirect'] );
+	}
+
+	public function test_a_response_from_another_browser_is_refused(): void {
+		$this->jane();
+		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, Fixture::request_id( false ) ) ), 'no binding cookie (login CSRF)' );
+		$id = Fixture::request_id();
+		$_COOKIE[ Acs::bind_name( $id, true ) ] = 'forged-value';
+		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, $id ) ), 'a cookie this site did not issue' );
+		$other = Fixture::request_id();
+		$_COOKIE[ Acs::bind_name( $id, true ) ] = Acs::bind_value( $other );
+		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, $id ) ), 'the cookie of another sign-in' );
+	}
+
+	public function test_the_cookie_name_follows_the_configured_site_and_stays_valid_for_the_host_prefix(): void {
+		$this->assertStringStartsWith( '__Host-' . Acs::BIND_COOKIE, Acs::bind_name( '_x', true ) );
+		$this->assertStringStartsWith( Acs::BIND_COOKIE, Acs::bind_name( '_x', false ) );
+		$this->assertTrue( Fixture::acs( array( 'AAAA' ) )->secure() );
+		$this->assertFalse( Fixture::acs( array( 'AAAA' ), array( 'SP_BASE_URL' => 'http://dev.example.test' ) )->secure() );
+	}
+
+	public function test_two_sign_ins_at_once_both_work_and_a_used_response_never_works_twice(): void {
+		$this->jane();
+		$first  = Fixture::request_id();
+		$second = Fixture::request_id(); // Another tab: its cookie sits next to the first's.
+		$a      = Fixture::response( $this->idp, $first );
+		$this->go( Fixture::response( $this->idp, $second ) );
+		$this->go( $a );
+		$_COOKIE[ Acs::bind_name( $first, true ) ] = Acs::bind_value( $first ); // The right cookie again: the replay store alone has to stop it.
+		$this->assert_refused( fn() => $this->go( $a ), 'the same response again' );
+	}
+
+	public function test_the_sites_login_redirect_rules_apply_and_cannot_leave_the_site(): void {
+		$this->jane();
+		add_filter(
+			'login_redirect',
+			function ( $to, $requested, $user ) {
+				return $user instanceof \WP_User ? '/site-manager/' : $to;
+			},
+			10,
+			3
+		);
+		$this->assertSame( 'https://sso.example.test/site-manager/', $this->go( $this->signed() )['redirect'] );
+		remove_all_filters( 'login_redirect' );
+		add_filter( 'login_redirect', fn() => 'https://evil.example/' );
+		$this->assertSame( self::FALLBACK, $this->go( $this->signed() )['redirect'] );
+	}
+
+	public function test_no_role_with_administrator_powers_is_given_to_a_new_user(): void {
+		add_role( 'site_boss', 'Site boss', array( 'read' => true, 'manage_options' => true ) ); // phpcs:ignore
+		add_role( 'plugin_manager', 'Plugin manager', array( 'read' => true, 'activate_plugins' => true ) ); // phpcs:ignore
+		add_role( 'writer', 'Writer', array( 'read' => true, 'edit_posts' => true ) ); // phpcs:ignore
+		$this->assert_refused( fn() => $this->create_with( array( 'DEFAULT_ROLE' => 'site_boss' ) ), 'custom role holding manage_options' );
+		$this->assert_refused( fn() => $this->create_with( array( 'DEFAULT_ROLE' => 'plugin_manager' ) ), 'custom role that can activate plugins' );
+		$this->assertSame( array( 'writer' ), $this->create_with( array( 'DEFAULT_ROLE' => 'writer' ) )->roles );
 	}
 
 	public function test_response_signed_mode(): void {

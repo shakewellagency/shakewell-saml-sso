@@ -91,12 +91,39 @@ final class Fixture {
 	}
 
 	/**
-	 * Registers a request id as one this site started.
+	 * A request id for a sign-in this site started in the current browser (its cookie is set).
+	 *
+	 * @param bool $with_cookie False to play a browser that did not start the sign-in.
 	 */
-	public static function request_id(): string {
+	public static function request_id( bool $with_cookie = true ): string {
 		$id = '_req' . bin2hex( random_bytes( 8 ) );
-		set_transient( 'shakewell_saml_sso_req_' . hash( 'sha256', $id ), 1, 600 );
+		if ( $with_cookie ) {
+			$_COOKIE[ Acs::bind_name( $id, true ) ] = Acs::bind_value( $id );
+		}
 		return $id;
+	}
+
+	/**
+	 * Query string of a signed LogoutResponse or LogoutRequest (HTTP-Redirect binding) from the test identity provider.
+	 *
+	 * @param array{priv: string, cert: string} $idp    Key pair to sign with.
+	 * @param string                            $req_id The sign-out request id a response answers (or the id of a request).
+	 * @param bool                              $signed False to leave the signature off.
+	 * @param bool                              $is_request True for a LogoutRequest, as sent when signing out from the identity provider's side.
+	 */
+	public static function logout_query( array $idp, string $req_id, bool $signed = true, bool $is_request = false ): string {
+		$ns    = 'xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" Version="2.0" IssueInstant="' . self::xml_time( time() ) . '" Destination="' . self::BASE . '/wp/wp-login.php?action=shakewell_saml_sso_sls"';
+		$xml   = $is_request
+			? '<samlp:LogoutRequest ' . $ns . ' ID="' . $req_id . '" NotOnOrAfter="' . self::xml_time( time() + 300 ) . '"><saml:Issuer>' . self::IDP . '</saml:Issuer><saml:NameID>jane@example.test</saml:NameID></samlp:LogoutRequest>'
+			: '<samlp:LogoutResponse ' . $ns . ' ID="_lr' . bin2hex( random_bytes( 6 ) ) . '" InResponseTo="' . $req_id . '"><saml:Issuer>' . self::IDP . '</saml:Issuer><samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status></samlp:LogoutResponse>';
+		$alg   = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
+		$query = ( $is_request ? 'SAMLRequest=' : 'SAMLResponse=' ) . rawurlencode( base64_encode( gzdeflate( $xml ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
+		if ( ! $signed ) {
+			return $query;
+		}
+		$query .= '&SigAlg=' . rawurlencode( $alg );
+		openssl_sign( $query, $sig, $idp['priv'], OPENSSL_ALGO_SHA256 );
+		return $query . '&Signature=' . rawurlencode( base64_encode( $sig ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
 	}
 
 	/**

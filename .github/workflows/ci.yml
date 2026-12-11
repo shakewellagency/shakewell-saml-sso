@@ -38,6 +38,8 @@ jobs:
             php: '8.1'
           - wp: 'latest'
             php: '8.3'
+          - wp: 'latest'
+            php: '8.4'
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
@@ -58,5 +60,5 @@ jobs:
       - name: PHPUnit
         run: npm test
       - name: Plugin Check
-        if: matrix.wp == 'latest'
+        if: matrix.wp == 'latest' && matrix.php == '8.3'
         run: npm run plugin-check
