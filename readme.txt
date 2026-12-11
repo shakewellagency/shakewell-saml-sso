@@ -4,7 +4,7 @@ Tags: saml, sso, single sign-on, login, microsoft entra
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.1.2
+Stable tag: 0.1.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -159,6 +159,9 @@ Use the `shakewell_saml_sso_button_label` filter.
 Please do not open a public issue. Follow SECURITY.md in the plugin's repository.
 
 == Changelog ==
+
+= 0.1.3 =
+* The old-setting-name warning now also catches `SAML_SSO_ENABLED`, the old name of `ENABLED`.
 
 = 0.1.2 =
 * New: `AUTO_REDIRECT` sends the login page straight to the identity provider; `wp-login.php?sso=0` shows the form.
