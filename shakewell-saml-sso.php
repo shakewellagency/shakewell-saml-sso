@@ -3,7 +3,7 @@
  * Plugin Name:       Shakewell Single Sign-On (SAML)
  * Plugin URI:        https://github.com/shakewellagency/shakewell-saml-sso
  * Description:       Sign in to wp-admin with Microsoft Entra ID or any SAML 2.0 identity provider. Off until configured.
- * Version:           0.1.2
+ * Version:           0.1.3
  * Requires at least: 6.5
  * Requires PHP:      8.1
  * Author:            Shakewell
@@ -19,7 +19,7 @@ namespace Shakewell\SamlSso;
 
 defined( 'ABSPATH' ) || exit;
 
-const VERSION = '0.1.2';
+const VERSION = '0.1.3';
 const FILE    = __FILE__;
 
 // Composer-managed sites autoload the library from the root vendor folder; the release zip carries its own.

@@ -20,7 +20,7 @@ final class ConfigTest extends WP_UnitTestCase {
 	private const LOGIN = 'https://sso.example.test/wp/wp-login.php';
 
 	public function tear_down(): void {
-		foreach ( array( 'SHAKEWELL_SAML_SSO_IDP_SSO_URL', 'SAML_IDP_SSO_URL', 'SAML_AUTO_CREATE', 'SHAKEWELL_SAML_SSO_AUTO_CREATE', 'SHAKEWELL_SAML_SSO_AUTO_REDIRECT', 'SHAKEWELL_SAML_SSO_GROUP_CLAIM' ) as $name ) {
+		foreach ( array( 'SHAKEWELL_SAML_SSO_IDP_SSO_URL', 'SAML_IDP_SSO_URL', 'SAML_AUTO_CREATE', 'SAML_SSO_ENABLED', 'SAML_ENABLED', 'SHAKEWELL_SAML_SSO_ENABLED', 'SHAKEWELL_SAML_SSO_AUTO_CREATE', 'SHAKEWELL_SAML_SSO_AUTO_REDIRECT', 'SHAKEWELL_SAML_SSO_GROUP_CLAIM' ) as $name ) {
 			putenv( $name );
 		}
 		parent::tear_down();
@@ -93,6 +93,14 @@ final class ConfigTest extends WP_UnitTestCase {
 		putenv( 'SAML_AUTO_CREATE=true' );
 		putenv( 'SHAKEWELL_SAML_SSO_AUTO_CREATE=true' );
 		$this->assertSame( array( 'SAML_IDP_SSO_URL' ), Config::legacy_names(), 'names only, and not one that has its new name' );
+	}
+
+	public function test_the_old_enabled_name_is_SAML_SSO_ENABLED(): void {
+		putenv( 'SAML_SSO_ENABLED=true' );
+		putenv( 'SAML_ENABLED=true' );
+		$this->assertSame( array( 'SAML_SSO_ENABLED' ), Config::legacy_names(), 'SAML_ENABLED never existed' );
+		putenv( 'SHAKEWELL_SAML_SSO_ENABLED=true' );
+		$this->assertSame( array(), Config::legacy_names() );
 	}
 
 	public function test_auto_redirect_is_off_unless_switched_on(): void {

@@ -89,14 +89,14 @@ final class Config {
 	}
 
 	/**
-	 * Old, unprefixed names (SAML_<KEY>) that are set while the prefixed name is not. They are ignored, so the caller should say so.
+	 * Old, unprefixed names (SAML_<KEY>, and SAML_SSO_ENABLED for ENABLED) that are set while the prefixed name is not. They are ignored, so the caller should say so.
 	 *
 	 * @return string[] Names only, never values.
 	 */
 	public static function legacy_names(): array {
 		$found = array();
 		foreach ( self::KEYS as $key ) {
-			$old = 'SAML_' . $key;
+			$old = 'ENABLED' === $key ? 'SAML_SSO_ENABLED' : 'SAML_' . $key; // The one old name that was not simply SAML_<KEY>.
 			$new = self::PREFIX . $key;
 			if ( ( defined( $old ) || false !== getenv( $old ) ) && ! defined( $new ) && false === getenv( $new ) ) {
 				$found[] = $old;
