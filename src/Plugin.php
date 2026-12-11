@@ -186,7 +186,7 @@ final class Plugin {
 			new Acs( self::$config );
 			$auth = new Auth( self::$config->settings() );
 			$url  = $auth->logout( home_url( '/' ), array(), $name_id, '' !== $index ? $index : null, true );
-			Acs::cookie( self::SLO_COOKIE, $auth->getLastRequestID(), 600, 'Lax' ); // The answer must name this request.
+			Acs::cookie( self::SLO_COOKIE, $auth->getLastRequestID(), 600, str_starts_with( self::$config->base_url(), 'https://' ), 'Lax' ); // The answer must name this request.
 		} catch ( \Throwable $e ) {
 			self::log( 'sign-out at the identity provider failed: ' . get_class( $e ) );
 			return; // Local sign-out has already happened.
@@ -213,7 +213,7 @@ final class Plugin {
 			self::fail( 'sign-out answer to a request we did not make', 403 );
 		}
 		// phpcs:enable
-		Acs::cookie( self::SLO_COOKIE, '', 0, 'Lax' );
+		Acs::cookie( self::SLO_COOKIE, '', 0, str_starts_with( $c->base_url(), 'https://' ), 'Lax' );
 		try {
 			new Acs( $c ); // Pins host, scheme and port to the configured base URL, not the request.
 			$auth = new Auth( $c->settings( true ) );

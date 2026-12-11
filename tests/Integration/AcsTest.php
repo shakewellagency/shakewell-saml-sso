@@ -313,11 +313,18 @@ final class AcsTest extends WP_UnitTestCase {
 		$this->jane();
 		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, Fixture::request_id( false ) ) ), 'no binding cookie (login CSRF)' );
 		$id = Fixture::request_id();
-		$_COOKIE[ Acs::bind_name( $id ) ] = 'forged-value';
+		$_COOKIE[ Acs::bind_name( $id, true ) ] = 'forged-value';
 		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, $id ) ), 'a cookie this site did not issue' );
 		$other = Fixture::request_id();
-		$_COOKIE[ Acs::bind_name( $id ) ] = Acs::bind_value( $other );
+		$_COOKIE[ Acs::bind_name( $id, true ) ] = Acs::bind_value( $other );
 		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, $id ) ), 'the cookie of another sign-in' );
+	}
+
+	public function test_the_cookie_name_follows_the_configured_site_and_stays_valid_for_the_host_prefix(): void {
+		$this->assertStringStartsWith( '__Host-' . Acs::BIND_COOKIE, Acs::bind_name( '_x', true ) );
+		$this->assertStringStartsWith( Acs::BIND_COOKIE, Acs::bind_name( '_x', false ) );
+		$this->assertTrue( Fixture::acs( array( 'AAAA' ) )->secure() );
+		$this->assertFalse( Fixture::acs( array( 'AAAA' ), array( 'SP_BASE_URL' => 'http://dev.example.test' ) )->secure() );
 	}
 
 	public function test_two_sign_ins_at_once_both_work_and_a_used_response_never_works_twice(): void {
@@ -327,7 +334,7 @@ final class AcsTest extends WP_UnitTestCase {
 		$a      = Fixture::response( $this->idp, $first );
 		$this->go( Fixture::response( $this->idp, $second ) );
 		$this->go( $a );
-		$_COOKIE[ Acs::bind_name( $first ) ] = Acs::bind_value( $first ); // The right cookie again: the replay store alone has to stop it.
+		$_COOKIE[ Acs::bind_name( $first, true ) ] = Acs::bind_value( $first ); // The right cookie again: the replay store alone has to stop it.
 		$this->assert_refused( fn() => $this->go( $a ), 'the same response again' );
 	}
 

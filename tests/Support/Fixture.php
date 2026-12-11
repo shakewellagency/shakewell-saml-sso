@@ -98,7 +98,7 @@ final class Fixture {
 	public static function request_id( bool $with_cookie = true ): string {
 		$id = '_req' . bin2hex( random_bytes( 8 ) );
 		if ( $with_cookie ) {
-			$_COOKIE[ Acs::bind_name( $id ) ] = Acs::bind_value( $id );
+			$_COOKIE[ Acs::bind_name( $id, true ) ] = Acs::bind_value( $id );
 		}
 		return $id;
 	}

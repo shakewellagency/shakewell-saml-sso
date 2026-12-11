@@ -52,10 +52,10 @@ final class Acs {
 	 * @param string $name  Cookie name.
 	 * @param string $value Value, or '' to clear it.
 	 * @param int    $ttl   Seconds to live.
+	 * @param bool   $secure Whether the site (its configured base URL) is on https.
 	 * @param string $same  SameSite for https sites ('None' for a cross-site POST, 'Lax' for a plain redirect back).
 	 */
-	public static function cookie( string $name, string $value, int $ttl, string $same = 'None' ): void {
-		$secure = str_starts_with( home_url(), 'https://' );
+	public static function cookie( string $name, string $value, int $ttl, bool $secure, string $same = 'None' ): void {
 		if ( '' === $value ) {
 			unset( $_COOKIE[ $name ] );
 		} else {
@@ -77,14 +77,20 @@ final class Acs {
 		);
 	}
 
+	/** Whether the site is on https, by its configured base URL (the one the identity provider is registered against). */
+	public function secure(): bool {
+		return str_starts_with( $this->config->base_url(), 'https://' );
+	}
+
 	/**
 	 * Name of the cookie that ties one sign-in to its browser. The request id comes back from the browser, so it is hashed.
 	 * On https the name carries the __Host- prefix, so a sibling subdomain cannot plant it.
 	 *
 	 * @param string $request_id Request id.
+	 * @param bool   $secure     Whether the site (its configured base URL) is on https. Path is always /, and no Domain is set, as __Host- requires.
 	 */
-	public static function bind_name( string $request_id ): string {
-		return ( str_starts_with( home_url(), 'https://' ) ? '__Host-' : '' ) . self::BIND_COOKIE . substr( hash( 'sha256', $request_id ), 0, 16 );
+	public static function bind_name( string $request_id, bool $secure ): string {
+		return ( $secure ? '__Host-' : '' ) . self::BIND_COOKIE . substr( hash( 'sha256', $request_id ), 0, 16 );
 	}
 
 	/**
@@ -108,7 +114,14 @@ final class Acs {
 		$auth = new Auth( $this->config->settings() );
 		$url  = $auth->login( $relay_state, array(), false, false, true );
 		$id   = $auth->getLastRequestID();
-		self::cookie( self::bind_name( $id ), self::bind_value( $id ), 600 );
+		// Abandoned sign-ins leave a cookie each; past a handful, start again so the request headers cannot grow without end.
+		$old = array_filter( array_keys( $_COOKIE ), fn( $k ) => str_contains( (string) $k, self::BIND_COOKIE ) );
+		if ( count( $old ) >= 5 ) {
+			foreach ( $old as $k ) {
+				self::cookie( (string) $k, '', 0, $this->secure() );
+			}
+		}
+		self::cookie( self::bind_name( $id, $this->secure() ), self::bind_value( $id ), 600, $this->secure() );
 		return $url;
 	}
 
@@ -126,10 +139,10 @@ final class Acs {
 			throw new Refused( 'malformed response' );
 		}
 		$request_id = $this->in_response_to( $saml_response );
-		$name       = '' === $request_id ? '' : self::bind_name( $request_id );
+		$name       = '' === $request_id ? '' : self::bind_name( $request_id, $this->secure() );
 		$cookie     = '' !== $name && isset( $_COOKIE[ $name ] ) ? sanitize_text_field( wp_unslash( $_COOKIE[ $name ] ) ) : '';
 		if ( '' !== $name ) {
-			self::cookie( $name, '', 0 );
+			self::cookie( $name, '', 0, $this->secure() );
 		}
 		// A response to a request we did not make, or one this browser did not start (login CSRF), has no valid cookie. A response is used once: its assertion id is remembered below.
 		if ( '' === $cookie || ! hash_equals( self::bind_value( $request_id ), $cookie ) ) {

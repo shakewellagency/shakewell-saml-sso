@@ -263,6 +263,17 @@ final class PluginTest extends WP_UnitTestCase {
 		$this->assertStringStartsWith( 'redirect:' . Fixture::SSO . '?SAMLRequest=', $to );
 	}
 
+	public function test_abandoned_sign_ins_cannot_pile_up_cookies(): void {
+		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
+		for ( $i = 0; $i < 5; $i++ ) {
+			$_COOKIE[ Acs::BIND_COOKIE . 'old' . $i ] = 'x';
+		}
+		$this->visit_login();
+		$left = array_filter( array_keys( $_COOKIE ), fn( $k ) => str_contains( $k, Acs::BIND_COOKIE ) );
+		$this->assertCount( 1, $left, 'the old ones are cleared and the new one is set' );
+		$this->assertStringNotContainsString( 'old', (string) reset( $left ) );
+	}
+
 	public function test_the_login_page_is_left_alone_for_the_bypass_and_other_visits(): void {
 		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
 		$this->assertSame( 'no redirect', $this->visit_login( array( 'sso' => '0' ) ), 'break-glass' );
