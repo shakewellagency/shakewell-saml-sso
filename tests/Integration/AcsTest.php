@@ -7,6 +7,7 @@
 
 namespace Shakewell\SamlSso\Tests;
 
+use Shakewell\SamlSso\Acs;
 use Shakewell\SamlSso\Config;
 use Shakewell\SamlSso\Refused;
 use WP_UnitTestCase;
@@ -306,6 +307,39 @@ final class AcsTest extends WP_UnitTestCase {
 	public function test_relay_state_is_checked_again_on_the_way_back(): void {
 		$this->jane();
 		$this->assertSame( self::FALLBACK, $this->go( $this->signed(), 'https://evil.example/' )['redirect'] );
+	}
+
+	public function test_a_response_from_another_browser_is_refused(): void {
+		$this->jane();
+		$no_cookie = Fixture::response( $this->idp, Fixture::request_id( false ) );
+		$this->assert_refused( fn() => $this->go( $no_cookie ), 'no binding cookie (login CSRF)' );
+		$other = Fixture::response( $this->idp, Fixture::request_id() );
+		$_COOKIE[ Acs::BIND_COOKIE ] = 'someone-elses-token';
+		$this->assert_refused( fn() => $this->go( $other ), 'another browser\'s binding cookie' );
+		$this->assert_refused( fn() => $this->go( $other ), 'the refused request id is spent' );
+	}
+
+	public function test_the_sites_login_redirect_rules_apply_and_cannot_leave_the_site(): void {
+		$this->jane();
+		add_filter(
+			'login_redirect',
+			function ( $to, $requested, $user ) {
+				return $user instanceof \WP_User ? '/site-manager/' : $to;
+			},
+			10,
+			3
+		);
+		$this->assertSame( 'https://sso.example.test/site-manager/', $this->go( $this->signed() )['redirect'] );
+		remove_all_filters( 'login_redirect' );
+		add_filter( 'login_redirect', fn() => 'https://evil.example/' );
+		$this->assertSame( self::FALLBACK, $this->go( $this->signed() )['redirect'] );
+	}
+
+	public function test_no_role_with_administrator_powers_is_given_to_a_new_user(): void {
+		add_role( 'site_boss', 'Site boss', array( 'read' => true, 'manage_options' => true ) ); // phpcs:ignore
+		add_role( 'writer', 'Writer', array( 'read' => true, 'edit_posts' => true ) ); // phpcs:ignore
+		$this->assert_refused( fn() => $this->create_with( array( 'DEFAULT_ROLE' => 'site_boss' ) ), 'custom role holding manage_options' );
+		$this->assertSame( array( 'writer' ), $this->create_with( array( 'DEFAULT_ROLE' => 'writer' ) )->roles );
 	}
 
 	public function test_response_signed_mode(): void {
