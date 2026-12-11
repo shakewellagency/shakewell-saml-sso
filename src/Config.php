@@ -54,6 +54,9 @@ final class Config {
 		'AUTO_REDIRECT',
 	);
 
+	/** Old names that were not simply SAML_<KEY>. */
+	private const LEGACY_OVERRIDES = array( 'ENABLED' => 'SAML_SSO_ENABLED' );
+
 	/**
 	 * Settings by key (see KEYS). Values are strings, booleans or arrays, as the constant or variable gave them.
 	 *
@@ -96,7 +99,7 @@ final class Config {
 	public static function legacy_names(): array {
 		$found = array();
 		foreach ( self::KEYS as $key ) {
-			$old = 'ENABLED' === $key ? 'SAML_SSO_ENABLED' : 'SAML_' . $key; // The one old name that was not simply SAML_<KEY>.
+			$old = self::LEGACY_OVERRIDES[ $key ] ?? 'SAML_' . $key;
 			$new = self::PREFIX . $key;
 			if ( ( defined( $old ) || false !== getenv( $old ) ) && ! defined( $new ) && false === getenv( $new ) ) {
 				$found[] = $old;
