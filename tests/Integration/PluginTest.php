@@ -7,6 +7,7 @@
 
 namespace Shakewell\SamlSso\Tests;
 
+use Shakewell\SamlSso\Acs;
 use Shakewell\SamlSso\Config;
 use Shakewell\SamlSso\Plugin;
 use WP_UnitTestCase;
@@ -16,7 +17,7 @@ use WP_UnitTestCase;
  */
 final class PluginTest extends WP_UnitTestCase {
 
-	private const KEYS = array( 'ENABLED', 'IDP_ENTITY_ID', 'IDP_SSO_URL', 'IDP_CERTS', 'SP_BASE_URL', 'SP_ENTITY_ID', 'AUTO_CREATE', 'ALLOWED_DOMAINS' );
+	private const KEYS = array( 'ENABLED', 'IDP_ENTITY_ID', 'IDP_SSO_URL', 'IDP_CERTS', 'SP_BASE_URL', 'SP_ENTITY_ID', 'AUTO_CREATE', 'ALLOWED_DOMAINS', 'AUTO_REDIRECT', 'IDP_SLO_URL' );
 
 	/** @var array{priv: string, cert: string} */
 	private array $idp;
@@ -35,7 +36,10 @@ final class PluginTest extends WP_UnitTestCase {
 		foreach ( self::KEYS as $key ) {
 			putenv( Config::PREFIX . $key );
 		}
-		unset( $_POST['SAMLResponse'], $_POST['RelayState'], $_SERVER['REQUEST_METHOD'] );
+		putenv( 'SAML_AUTO_CREATE' );
+		unset( $_POST['SAMLResponse'], $_POST['RelayState'], $_SERVER['REQUEST_METHOD'], $_SERVER['QUERY_STRING'], $_COOKIE[ Acs::BIND_COOKIE ], $_COOKIE[ Plugin::SLO_COOKIE ] );
+		$_GET                   = array();
+		$_REQUEST               = array();
 		$_SERVER['REQUEST_URI'] = '/';
 		wp_set_current_user( 0 );
 		unlink( $this->log );
@@ -206,5 +210,151 @@ final class PluginTest extends WP_UnitTestCase {
 		foreach ( array( 'jane', 'Jane', 'Citizen', 'oid-secret-123' ) as $secret ) {
 			$this->assertStringNotContainsString( $secret, $log );
 		}
+	}
+
+	/** Runs a call that redirects and returns where to, or what it did instead. */
+	private function redirect_of( callable $f ): string {
+		add_filter(
+			'wp_redirect',
+			function ( $location ) {
+				throw new \RuntimeException( 'redirect:' . $location );
+			}
+		);
+		try {
+			$f();
+		} catch ( \RuntimeException $e ) {
+			return $e->getMessage();
+		}
+		return 'no redirect';
+	}
+
+	private function visit_login( array $query = array(), string $method = 'GET' ): string {
+		$_SERVER['REQUEST_METHOD'] = $method;
+		$_GET                      = $query;
+		$_REQUEST                  = $query;
+		return $this->redirect_of( fn() => Plugin::auto_login() );
+	}
+
+	public function test_auto_redirect_is_not_hooked_unless_asked_for(): void {
+		$this->enable();
+		$this->assertFalse( has_action( 'login_init', array( Plugin::class, 'auto_login' ) ) );
+		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
+		$this->assertNotFalse( has_action( 'login_init', array( Plugin::class, 'auto_login' ) ) );
+	}
+
+	public function test_the_login_page_goes_straight_to_the_identity_provider_and_binds_the_browser(): void {
+		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
+		$to = $this->visit_login( array( 'redirect_to' => 'https://sso.example.test/wp/wp-admin/edit.php' ) );
+		$this->assertStringStartsWith( 'redirect:' . Fixture::SSO . '?SAMLRequest=', $to );
+		$this->assertStringNotContainsString( 'wp-login.php', explode( '?', $to )[0] );
+		$this->assertNotEmpty( $_COOKIE[ Acs::BIND_COOKIE ] );
+	}
+
+	public function test_the_login_page_is_left_alone_for_the_bypass_and_other_visits(): void {
+		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
+		$this->assertSame( 'no redirect', $this->visit_login( array( 'sso' => '0' ) ), 'break-glass' );
+		$this->assertSame( 'no redirect', $this->visit_login( array( 'loggedout' => 'true' ) ) );
+		$this->assertSame( 'no redirect', $this->visit_login( array( 'action' => 'lostpassword' ) ) );
+		$this->assertSame( 'no redirect', $this->visit_login( array( 'action' => 'logout' ) ) );
+		$this->assertSame( 'no redirect', $this->visit_login( array(), 'POST' ), 'a password post' );
+		wp_set_current_user( self::factory()->user->create() );
+		$this->assertSame( 'no redirect', $this->visit_login() );
+	}
+
+	public function test_the_error_page_does_not_lead_back_into_a_redirect(): void {
+		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
+		add_filter(
+			'wp_die_handler',
+			fn() => function ( $message, $title, $args ) {
+				throw new \RuntimeException( 'link:' . $args['link_url'] );
+			},
+			99
+		);
+		$this->assertStringContainsString( 'link:', $page = $this->post( Fixture::response( Fixture::make_idp(), Fixture::request_id() ) ) );
+		$this->assertStringContainsString( 'sso=0', $page );
+	}
+
+	public function test_old_setting_names_are_reported_in_the_log_without_values(): void {
+		putenv( 'SAML_AUTO_CREATE=secret-value' );
+		Plugin::boot();
+		$this->assertStringContainsString( 'SAML_AUTO_CREATE', $this->logged() );
+		$this->assertStringNotContainsString( 'secret-value', $this->logged() );
+	}
+
+	public function test_logged_reasons_have_no_control_characters_and_a_length_cap(): void {
+		( new \ReflectionMethod( Plugin::class, 'log' ) )->invoke( null, "x\n[shakewell-saml-sso] forged line\r\x1b[2J" . str_repeat( 'A', 1000 ) );
+		$log = $this->logged();
+		$this->assertCount( 1, array_filter( explode( "\n", $log ) ), 'one line, nothing forged' );
+		$this->assertStringNotContainsString( "\x1b", $log );
+		$this->assertLessThan( 400, strlen( $log ) );
+	}
+
+	private function sign_out_with( string $query, ?string $cookie ): string {
+		$_SERVER['REQUEST_METHOD'] = 'GET';
+		$_SERVER['REQUEST_URI']    = '/wp/wp-login.php?action=' . Plugin::ACTION_SLS . '&' . $query;
+		$_SERVER['QUERY_STRING']   = 'action=' . Plugin::ACTION_SLS . '&' . $query;
+		parse_str( $_SERVER['QUERY_STRING'], $_GET );
+		unset( $_COOKIE[ Plugin::SLO_COOKIE ] );
+		if ( null !== $cookie ) {
+			$_COOKIE[ Plugin::SLO_COOKIE ] = $cookie;
+		}
+		return $this->redirect_of( fn() => Plugin::sls() );
+	}
+
+	public function test_sign_out_answer_signed_and_matching_our_request_ends_the_session(): void {
+		$this->enable( array( 'IDP_SLO_URL' => 'https://login.example.test/tenant-id/logout' ) );
+		$before = did_action( 'clear_auth_cookie' );
+		$to     = $this->sign_out_with( Fixture::logout_query( $this->idp, '_logout1' ), '_logout1' );
+		$this->assertSame( 'redirect:' . home_url( '/' ), $to );
+		$this->assertSame( $before + 1, did_action( 'clear_auth_cookie' ) );
+		$this->assertArrayNotHasKey( Plugin::SLO_COOKIE, $_COOKIE );
+	}
+
+	public function test_sign_out_request_from_the_provider_is_answered_at_the_providers_own_address(): void {
+		$this->enable( array( 'IDP_SLO_URL' => 'https://login.example.test/tenant-id/logout' ) );
+		$to = $this->sign_out_with( Fixture::logout_query( $this->idp, '_idp_request1', true, true ), null );
+		$this->assertStringStartsWith( 'redirect:https://login.example.test/tenant-id/logout?SAMLResponse=', $to, 'a different host: wp_safe_redirect would have refused it' );
+	}
+
+	public function test_sign_out_answers_that_are_unsigned_unsolicited_mismatched_or_forged_are_refused(): void {
+		$this->enable( array( 'IDP_SLO_URL' => 'https://login.example.test/tenant-id/logout' ) );
+		$cases = array(
+			'unsigned'                          => array( Fixture::logout_query( $this->idp, '_logout1', false ), '_logout1' ),
+			'not a request this browser sent'   => array( Fixture::logout_query( $this->idp, '_logout1' ), null ),
+			'answer to a different request'     => array( Fixture::logout_query( $this->idp, '_logout2' ), '_logout1' ),
+			'signed by another key'             => array( Fixture::logout_query( Fixture::make_idp(), '_logout1' ), '_logout1' ),
+			'unsigned sign-out request from IdP' => array( 'SAMLRequest=' . rawurlencode( base64_encode( gzdeflate( '<x/>' ) ) ), null ), // phpcs:ignore
+		);
+		foreach ( $cases as $why => $case ) {
+			$before = did_action( 'clear_auth_cookie' );
+			try {
+				$this->sign_out_with( $case[0], $case[1] );
+				$this->fail( 'accepted: ' . $why );
+			} catch ( \WPDieException $e ) {
+				$this->assertSame( $before, did_action( 'clear_auth_cookie' ), $why );
+			}
+		}
+	}
+
+	public function test_logout_at_the_identity_provider_sends_a_request_and_remembers_its_id(): void {
+		$this->enable( array( 'IDP_SLO_URL' => 'https://login.example.test/tenant-id/logout' ) );
+		$id = self::factory()->user->create();
+		update_user_meta( $id, Acs::META_NAME, 'jane@example.test' );
+		update_user_meta( $id, Acs::META_INDEX, '_sess1' );
+		$to = $this->redirect_of( fn() => Plugin::logout( $id ) );
+		$this->assertStringStartsWith( 'redirect:https://login.example.test/tenant-id/logout?SAMLRequest=', $to );
+		$this->assertMatchesRegularExpression( '/^[\w.-]+$/', $_COOKIE[ Plugin::SLO_COOKIE ] );
+		$this->assertSame( '', get_user_meta( $id, Acs::META_NAME, true ) );
+	}
+
+	public function test_logout_does_nothing_for_a_local_login_or_without_a_sign_out_url(): void {
+		$this->enable( array( 'IDP_SLO_URL' => 'https://login.example.test/tenant-id/logout' ) );
+		$local = self::factory()->user->create();
+		$this->assertSame( 'no redirect', $this->redirect_of( fn() => Plugin::logout( $local ) ) );
+		putenv( Config::PREFIX . 'IDP_SLO_URL' );
+		$this->enable();
+		$sso = self::factory()->user->create();
+		update_user_meta( $sso, Acs::META_NAME, 'jane@example.test' );
+		$this->assertSame( 'no redirect', $this->redirect_of( fn() => Plugin::logout( $sso ) ) );
 	}
 }
