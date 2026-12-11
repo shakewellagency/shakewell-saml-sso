@@ -91,18 +91,14 @@ final class Fixture {
 	}
 
 	/**
-	 * Registers a request id as one this site started, bound to the current browser's cookie (the last id made wins).
+	 * A request id for a sign-in this site started in the current browser (its cookie is set).
 	 *
 	 * @param bool $with_cookie False to play a browser that did not start the sign-in.
 	 */
 	public static function request_id( bool $with_cookie = true ): string {
-		$id    = '_req' . bin2hex( random_bytes( 8 ) );
-		$token = bin2hex( random_bytes( 8 ) );
-		set_transient( 'shakewell_saml_sso_req_' . hash( 'sha256', $id ), hash( 'sha256', $token ), 600 );
+		$id = '_req' . bin2hex( random_bytes( 8 ) );
 		if ( $with_cookie ) {
-			$_COOKIE[ Acs::BIND_COOKIE ] = $token;
-		} else {
-			unset( $_COOKIE[ Acs::BIND_COOKIE ] );
+			$_COOKIE[ Acs::bind_name( $id ) ] = Acs::bind_value( $id );
 		}
 		return $id;
 	}

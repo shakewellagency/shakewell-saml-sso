@@ -100,8 +100,8 @@ final class Plugin {
 	public static function auto_login(): void {
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- reading flags that decide only whether to show the form.
 		$action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : 'login';
-		$skip   = array( 'sso', 'loggedout', 'reauth', 'interim-login', 'checkemail', 'registered' );
-		if ( null === self::$config || 'login' !== $action || 'GET' !== sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? '' ) ) || is_user_logged_in() || array_intersect( $skip, array_keys( $_GET ) ) ) {
+		$skip   = array( 'loggedout', 'interim-login', 'checkemail', 'registered' );
+		if ( null === self::$config || 'login' !== $action || 'GET' !== sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? '' ) ) || is_user_logged_in() || array_intersect( $skip, array_keys( $_GET ) ) || ( isset( $_GET['sso'] ) && '0' === $_GET['sso'] ) ) {
 			return;
 		}
 		// phpcs:enable

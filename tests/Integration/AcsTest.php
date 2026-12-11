@@ -311,12 +311,24 @@ final class AcsTest extends WP_UnitTestCase {
 
 	public function test_a_response_from_another_browser_is_refused(): void {
 		$this->jane();
-		$no_cookie = Fixture::response( $this->idp, Fixture::request_id( false ) );
-		$this->assert_refused( fn() => $this->go( $no_cookie ), 'no binding cookie (login CSRF)' );
-		$other = Fixture::response( $this->idp, Fixture::request_id() );
-		$_COOKIE[ Acs::BIND_COOKIE ] = 'someone-elses-token';
-		$this->assert_refused( fn() => $this->go( $other ), 'another browser\'s binding cookie' );
-		$this->assert_refused( fn() => $this->go( $other ), 'the refused request id is spent' );
+		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, Fixture::request_id( false ) ) ), 'no binding cookie (login CSRF)' );
+		$id = Fixture::request_id();
+		$_COOKIE[ Acs::bind_name( $id ) ] = 'forged-value';
+		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, $id ) ), 'a cookie this site did not issue' );
+		$other = Fixture::request_id();
+		$_COOKIE[ Acs::bind_name( $id ) ] = Acs::bind_value( $other );
+		$this->assert_refused( fn() => $this->go( Fixture::response( $this->idp, $id ) ), 'the cookie of another sign-in' );
+	}
+
+	public function test_two_sign_ins_at_once_both_work_and_a_used_response_never_works_twice(): void {
+		$this->jane();
+		$first  = Fixture::request_id();
+		$second = Fixture::request_id(); // Another tab: its cookie sits next to the first's.
+		$a      = Fixture::response( $this->idp, $first );
+		$this->go( Fixture::response( $this->idp, $second ) );
+		$this->go( $a );
+		$_COOKIE[ Acs::bind_name( $first ) ] = Acs::bind_value( $first ); // The right cookie again: the replay store alone has to stop it.
+		$this->assert_refused( fn() => $this->go( $a ), 'the same response again' );
 	}
 
 	public function test_the_sites_login_redirect_rules_apply_and_cannot_leave_the_site(): void {
@@ -337,8 +349,10 @@ final class AcsTest extends WP_UnitTestCase {
 
 	public function test_no_role_with_administrator_powers_is_given_to_a_new_user(): void {
 		add_role( 'site_boss', 'Site boss', array( 'read' => true, 'manage_options' => true ) ); // phpcs:ignore
+		add_role( 'plugin_manager', 'Plugin manager', array( 'read' => true, 'activate_plugins' => true ) ); // phpcs:ignore
 		add_role( 'writer', 'Writer', array( 'read' => true, 'edit_posts' => true ) ); // phpcs:ignore
 		$this->assert_refused( fn() => $this->create_with( array( 'DEFAULT_ROLE' => 'site_boss' ) ), 'custom role holding manage_options' );
+		$this->assert_refused( fn() => $this->create_with( array( 'DEFAULT_ROLE' => 'plugin_manager' ) ), 'custom role that can activate plugins' );
 		$this->assertSame( array( 'writer' ), $this->create_with( array( 'DEFAULT_ROLE' => 'writer' ) )->roles );
 	}
 

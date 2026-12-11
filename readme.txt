@@ -44,7 +44,7 @@ This plugin talks to one outside service: the SAML 2.0 identity provider you con
 
 = Bundled libraries =
 
-The release zip includes two libraries in its `vendor` folder, both under licences compatible with the GPL: [onelogin/php-saml](https://github.com/SAML-Toolkits/php-saml) 4.3.2 (MIT) and [robrichards/xmlseclibs](https://github.com/robrichards/xmlseclibs) 3.1.5 (BSD 3-Clause). Their source is plain PHP, unmodified. They need the PHP extensions openssl, dom and xml, which most hosts enable.
+The release zip includes two libraries in its `vendor` folder, both under licences compatible with the GPL: [onelogin/php-saml](https://github.com/SAML-Toolkits/php-saml) 4.6.0 (MIT) and [robrichards/xmlseclibs](https://github.com/robrichards/xmlseclibs) 4.0.2 (BSD 3-Clause). Their source is plain PHP, unmodified. They need the PHP extensions openssl, dom and xml, which most hosts enable.
 
 == Installation ==
 
@@ -114,6 +114,10 @@ The plugin never removes the password form, so it keeps working if the identity 
 
 At `wp-login.php?action=shakewell_saml_sso_metadata` on your site. It lists the entity id, the return address and the sign-out address.
 
+= Does the site need to be on https? =
+
+Yes. The identity provider's answer is a cross-site form post, and a browser sends the cookie that ties the sign-in to its browser with it only when the cookie is Secure. Each sign-in uses its own cookie, so two tabs do not spoil each other, and nothing is written to the database when someone opens the login page.
+
 = Do I need a certificate or private key? =
 
 No. Only the identity provider's certificate is needed, and it comes from your configuration. A key of your own is needed only to decrypt assertions.
@@ -162,6 +166,7 @@ Please do not open a public issue. Follow SECURITY.md in the plugin's repository
 * A sign-in is bound to the browser that started it, which stops login CSRF.
 * Sign-out: the answer must be signed and match the request that was sent, unsigned messages are refused, the reply to the provider's own sign-out request is no longer blocked as an outside redirect, and the provider's Destination (our sign-out address with its query) is accepted.
 * A new user is refused any role that holds administrator capabilities, not only the role named administrator.
+* Security: onelogin/php-saml 4.6.0 and robrichards/xmlseclibs 4.0.2, which fix published signature-verification advisories in xmlseclibs before 4.0.
 * A warning is logged (names only) when old `SAML_*` setting names are set. Logged reasons are printable ASCII and capped at 300 characters.
 * Tests for sign-out, the login redirect and the browser binding. PHP 8.4 added to the checks.
 

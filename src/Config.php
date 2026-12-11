@@ -293,7 +293,10 @@ final class Config {
 	 *
 	 * @param bool $sign_out For the sign-out endpoint, whose own address carries a query string (?action=...): the
 	 *                       provider's Destination is that whole address, which the library's strict comparison
-	 *                       (it compares against the address without the query) would always refuse.
+	 *                       (it compares against the address without the query) would always refuse. With the strict
+	 *                       check off the library only requires the Destination to start with the current address, so any
+	 *                       wp-login.php address on this host is accepted as a Destination; the required signature is what
+	 *                       makes that acceptable.
 	 * @return array<string,mixed>
 	 */
 	public function settings( bool $sign_out = false ): array {

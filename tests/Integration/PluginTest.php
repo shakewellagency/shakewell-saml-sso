@@ -37,7 +37,8 @@ final class PluginTest extends WP_UnitTestCase {
 			putenv( Config::PREFIX . $key );
 		}
 		putenv( 'SAML_AUTO_CREATE' );
-		unset( $_POST['SAMLResponse'], $_POST['RelayState'], $_SERVER['REQUEST_METHOD'], $_SERVER['QUERY_STRING'], $_COOKIE[ Acs::BIND_COOKIE ], $_COOKIE[ Plugin::SLO_COOKIE ] );
+		unset( $_POST['SAMLResponse'], $_POST['RelayState'], $_SERVER['REQUEST_METHOD'], $_SERVER['QUERY_STRING']);
+		$_COOKIE = array();
 		$_GET                   = array();
 		$_REQUEST               = array();
 		$_SERVER['REQUEST_URI'] = '/';
@@ -247,12 +248,25 @@ final class PluginTest extends WP_UnitTestCase {
 		$to = $this->visit_login( array( 'redirect_to' => 'https://sso.example.test/wp/wp-admin/edit.php' ) );
 		$this->assertStringStartsWith( 'redirect:' . Fixture::SSO . '?SAMLRequest=', $to );
 		$this->assertStringNotContainsString( 'wp-login.php', explode( '?', $to )[0] );
-		$this->assertNotEmpty( $_COOKIE[ Acs::BIND_COOKIE ] );
+		$this->assertNotEmpty( array_filter( array_keys( $_COOKIE ), fn( $k ) => str_contains( $k, Acs::BIND_COOKIE ) ), 'the sign-in is tied to this browser' );
+	}
+
+	public function test_a_signed_out_visit_to_wp_admin_goes_to_the_identity_provider(): void {
+		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
+		// What core sends someone to when they open wp-admin signed out: wp_login_url( $redirect, true ).
+		$to = $this->visit_login(
+			array(
+				'redirect_to' => 'https://sso.example.test/wp/wp-admin/',
+				'reauth'      => '1',
+			)
+		);
+		$this->assertStringStartsWith( 'redirect:' . Fixture::SSO . '?SAMLRequest=', $to );
 	}
 
 	public function test_the_login_page_is_left_alone_for_the_bypass_and_other_visits(): void {
 		$this->enable( array( 'AUTO_REDIRECT' => 'true' ) );
 		$this->assertSame( 'no redirect', $this->visit_login( array( 'sso' => '0' ) ), 'break-glass' );
+		$this->assertStringStartsWith( 'redirect:' . Fixture::SSO, $this->visit_login( array( 'sso' => '1' ) ), 'only sso=0 is the bypass' );
 		$this->assertSame( 'no redirect', $this->visit_login( array( 'loggedout' => 'true' ) ) );
 		$this->assertSame( 'no redirect', $this->visit_login( array( 'action' => 'lostpassword' ) ) );
 		$this->assertSame( 'no redirect', $this->visit_login( array( 'action' => 'logout' ) ) );

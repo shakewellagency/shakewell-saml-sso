@@ -19,15 +19,14 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Acs {
 
-	private const REQ          = 'shakewell_saml_sso_req_';
 	private const SEEN         = 'shakewell_saml_sso_seen_';
 	private const MAX_RESPONSE = 524288;
 
-	/** Cookie that ties a sign-in to the browser that started it (login CSRF). */
-	public const BIND_COOKIE = 'shakewell_saml_sso_bind';
+	/** Cookie name prefix. One cookie per sign-in, so a second tab does not spoil the first. */
+	public const BIND_COOKIE = 'shakewell_saml_sso_bind_';
 
 	/** Capabilities that make a role an administrator in practice. A new user is never given a role that holds one. */
-	private const ADMIN_CAPS = array( 'manage_options', 'promote_users', 'edit_users', 'create_users', 'delete_users', 'install_plugins', 'edit_plugins', 'edit_themes', 'update_core' );
+	private const ADMIN_CAPS = array( 'manage_options', 'promote_users', 'edit_users', 'create_users', 'delete_users', 'install_plugins', 'edit_plugins', 'activate_plugins', 'update_plugins', 'delete_plugins', 'upload_plugins', 'edit_themes', 'install_themes', 'switch_themes', 'edit_theme_options', 'update_core', 'unfiltered_upload' );
 
 	public const META_ID    = 'shakewell_saml_sso_id';
 	public const META_NAME  = 'shakewell_saml_sso_name_id';
@@ -44,15 +43,6 @@ final class Acs {
 		Utils::setSelfProtocol( $u['scheme'] ?? 'https' );
 		Utils::setSelfHost( $u['host'] ?? '' );
 		Utils::setSelfPort( $u['port'] ?? ( 'https' === ( $u['scheme'] ?? 'https' ) ? 443 : 80 ) );
-	}
-
-	/**
-	 * Transient key for a request id. Hashed: the id comes back from the browser.
-	 *
-	 * @param string $id Request id.
-	 */
-	private static function req_key( string $id ): string {
-		return self::REQ . hash( 'sha256', $id );
 	}
 
 	/**
@@ -88,17 +78,37 @@ final class Acs {
 	}
 
 	/**
-	 * URL that sends the browser to the identity provider. Remembers the request id, and binds it to this browser,
-	 * so only our own requests are answered and only in the browser that made them.
+	 * Name of the cookie that ties one sign-in to its browser. The request id comes back from the browser, so it is hashed.
+	 * On https the name carries the __Host- prefix, so a sibling subdomain cannot plant it.
+	 *
+	 * @param string $request_id Request id.
+	 */
+	public static function bind_name( string $request_id ): string {
+		return ( str_starts_with( home_url(), 'https://' ) ? '__Host-' : '' ) . self::BIND_COOKIE . substr( hash( 'sha256', $request_id ), 0, 16 );
+	}
+
+	/**
+	 * Cookie value for a request id: a keyed hash, so only this site can have issued it. Nothing is stored on the
+	 * server, so a request for the login page costs no database write.
+	 *
+	 * @param string $request_id Request id.
+	 */
+	public static function bind_value( string $request_id ): string {
+		return hash_hmac( 'sha256', $request_id, wp_salt( 'auth' ) );
+	}
+
+	/**
+	 * URL that sends the browser to the identity provider. The request id is tied to this browser by a cookie, so only
+	 * our own requests are answered, and only in the browser that made them. The site must be on https: the answer is
+	 * a cross-site POST, and a browser sends the cookie with it only when it is SameSite=None; Secure.
 	 *
 	 * @param string $relay_state Where to go after sign-in.
 	 */
 	public function login_url( string $relay_state ): string {
-		$auth  = new Auth( $this->config->settings() );
-		$url   = $auth->login( $relay_state, array(), false, false, true );
-		$token = bin2hex( random_bytes( 16 ) );
-		set_transient( self::req_key( $auth->getLastRequestID() ), hash( 'sha256', $token ), 600 );
-		self::cookie( self::BIND_COOKIE, $token, 600 );
+		$auth = new Auth( $this->config->settings() );
+		$url  = $auth->login( $relay_state, array(), false, false, true );
+		$id   = $auth->getLastRequestID();
+		self::cookie( self::bind_name( $id ), self::bind_value( $id ), 600 );
 		return $url;
 	}
 
@@ -116,15 +126,14 @@ final class Acs {
 			throw new Refused( 'malformed response' );
 		}
 		$request_id = $this->in_response_to( $saml_response );
-		$bound      = '' === $request_id ? false : get_transient( self::req_key( $request_id ) );
-		if ( ! is_string( $bound ) ) {
-			throw new Refused( 'response to a request we did not make' );
+		$name       = '' === $request_id ? '' : self::bind_name( $request_id );
+		$cookie     = '' !== $name && isset( $_COOKIE[ $name ] ) ? sanitize_text_field( wp_unslash( $_COOKIE[ $name ] ) ) : '';
+		if ( '' !== $name ) {
+			self::cookie( $name, '', 0 );
 		}
-		delete_transient( self::req_key( $request_id ) ); // One answer per request, even a refused one.
-		$token = isset( $_COOKIE[ self::BIND_COOKIE ] ) ? sanitize_text_field( wp_unslash( $_COOKIE[ self::BIND_COOKIE ] ) ) : '';
-		self::cookie( self::BIND_COOKIE, '', 0 );
-		if ( '' === $token || ! hash_equals( $bound, hash( 'sha256', $token ) ) ) {
-			throw new Refused( 'response not for the browser that started the sign-in' );
+		// A response to a request we did not make, or one this browser did not start (login CSRF), has no valid cookie. A response is used once: its assertion id is remembered below.
+		if ( '' === $cookie || ! hash_equals( self::bind_value( $request_id ), $cookie ) ) {
+			throw new Refused( 'response to a sign-in this browser did not start (no valid cookie; the site must be on https)' );
 		}
 
 		$_POST['SAMLResponse'] = $saml_response; // The library reads it from here; it is validated and signature-checked below.
